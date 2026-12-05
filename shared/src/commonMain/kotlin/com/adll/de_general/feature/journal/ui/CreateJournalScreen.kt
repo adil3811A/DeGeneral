@@ -124,7 +124,7 @@ fun CreateJournalScreen(
                 // Note what is *not* here: FloatingNavBarDefaults.ContentInset. The floating bar
                 // is not drawn on this route (`selectedTab` returns null for it), so there is no
                 // bar to clear. Both neighbouring screens reserve that space and copying them here
-                // would leave 96dp of nothing at the bottom of the page.
+                // would leave a bar's height of nothing at the bottom of the page.
                 .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime)),
         ) {
             TopBar(canSave = state.canSave, saving = state.saving, onSave = onSave, onClose = onClose)
@@ -146,7 +146,7 @@ fun CreateJournalScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.secondary,
                     )
-                    Text("New entry", style = MaterialTheme.typography.displayMedium)
+                    Text(state.heading, style = MaterialTheme.typography.displayMedium)
                     // Not "encrypted", and not "auto-synced". Neither is true of this app.
                     Badge(icon = MindfulIcons.Lock, label = state.privacyLabel)
                 }
@@ -251,7 +251,13 @@ fun CreateJournalScreen(
     }
 
     if (state.confirmingDiscard) {
-        DiscardDialog(onCancel = onCancelDiscard, onConfirm = onConfirmDiscard)
+        DiscardDialog(
+            title = state.discardTitle,
+            message = state.discardMessage,
+            keepLabel = state.keepEditingLabel,
+            onCancel = onCancelDiscard,
+            onConfirm = onConfirmDiscard,
+        )
     }
 
     if (state.pickingDate) {
@@ -385,16 +391,17 @@ private fun ErrorRow(message: String, onDismiss: () -> Unit) {
  * swipe-dismissible: the gesture that gets rid of the sheet would also get rid of the entry.
  */
 @Composable
-private fun DiscardDialog(onCancel: () -> Unit, onConfirm: () -> Unit) {
+private fun DiscardDialog(
+    title: String,
+    message: String,
+    keepLabel: String,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Discard this entry?", style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Text(
-                "Nothing has been saved yet, so this cannot be undone.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        },
+        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
@@ -406,7 +413,7 @@ private fun DiscardDialog(onCancel: () -> Unit, onConfirm: () -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = onCancel) {
-                Text("Keep writing", style = MaterialTheme.typography.labelLarge)
+                Text(keepLabel, style = MaterialTheme.typography.labelLarge)
             }
         },
     )

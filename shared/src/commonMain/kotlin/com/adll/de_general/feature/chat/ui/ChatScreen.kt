@@ -29,10 +29,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
@@ -52,8 +58,11 @@ import com.adll.de_general.feature.chat.domain.ChatRole
 import com.adll.de_general.feature.chat.ui.components.ChatBubble
 import com.adll.de_general.feature.chat.ui.components.ChatComposer
 
-/** Height the composer reserves at the bottom of the transcript, on top of the nav bar's inset. */
-private val ComposerReserve: Dp = 64.dp
+/**
+ * A first guess at the composer's own height, used only until the area has been measured once:
+ * its 56dp pill and the screen offset above and below it.
+ */
+private val InitialComposerHeight: Dp = 72.dp
 
 private val ChipIconSize: Dp = 14.dp
 
@@ -101,8 +110,16 @@ fun ChatScreen(
     // is what produced the dead space below the composer.
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val navBarReserve = (FloatingNavBarDefaults.ContentInset - imeBottom).coerceAtLeast(0.dp)
-    val transcriptReserve =
-        maxOf(imeBottom, FloatingNavBarDefaults.ContentInset) + ComposerReserve
+
+    // How much of the bottom the composer area covers, **measured** rather than added up. It used
+    // to be a constant sum that came out 24dp short of the real thing, so the last message slid
+    // under the composer — and it was further out whenever a notice was showing or the draft
+    // wrapped onto more lines. Measuring the whole area, offsets and keyboard included, keeps the
+    // transcript clear of whatever is actually there.
+    val density = LocalDensity.current
+    val initialComposerArea = FloatingNavBarDefaults.ContentInset + InitialComposerHeight
+    var composerArea by remember { mutableStateOf(initialComposerArea) }
+    val transcriptReserve = composerArea + spacing.sm
 
     // Follow both new turns and the reply being written, so the reader never chases it.
     val transcriptLength = state.messages.size to state.streamingReply?.length
@@ -128,6 +145,18 @@ fun ChatScreen(
                 Header()
                 StatusRow(state, onClearChat)
 
+                // Quiet on purpose: nothing is wrong, the model just cannot see that far back.
+                // Above the transcript rather than among the notices, because it stays true until
+                // the chat is cleared and a notice can be dismissed.
+                state.olderTurnsNote?.let { note ->
+                    Text(
+                        note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = spacing.margin),
+                    )
+                }
+
                 Box(Modifier.weight(1f)) {
                     Transcript(
                         state,
@@ -142,6 +171,9 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    // First in the chain, so the size includes every padding below it — the
+                    // distance from the bottom of the screen to the top of the composer.
+                    .onSizeChanged { composerArea = with(density) { it.height.toDp() } }
                     // The keyboard, as an inset — so Compose subtracts what the Box above already
                     // consumed and the composer lands exactly on top of it, not a system bar's
                     // height above.

@@ -2,6 +2,7 @@ package com.adll.de_general.feature.journal.ui
 
 import com.adll.de_general.feature.journal.domain.DateAnchor
 import com.adll.de_general.feature.journal.domain.JournalEntry
+import com.adll.de_general.feature.journal.domain.formatDay
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlin.test.Test
@@ -103,5 +104,57 @@ class JournalUiStateTest {
         assertEquals(LocalDate(2026, 10, 22), loaded(null).pickerDate)
         assertEquals(LocalDate(2026, 10, 21), loaded(DateAnchor.Yesterday).pickerDate)
         assertEquals(LocalDate(2026, 1, 3), loaded(DateAnchor.On(LocalDate(2026, 1, 3))).pickerDate)
+    }
+
+    // --- search, alone and with the date filter -------------------------------------------------
+
+    @Test
+    fun searchNarrowsWhatTheFilterLeaves() {
+        assertEquals(listOf(yesterdayEntry), loaded(null).copy(query = "yester").visibleEntries)
+        assertEquals(emptyList(), loaded(DateAnchor.Today).copy(query = "yester").visibleEntries)
+        assertEquals(
+            listOf(todayEntry),
+            loaded(DateAnchor.Today).copy(query = "TODAY").visibleEntries,
+        )
+    }
+
+    @Test
+    fun aSearchWithNoMatchesIsFilteredEmptyNotEmpty() {
+        val state = loaded(null).copy(query = "nothing like this")
+        assertTrue(state.isFilteredEmpty)
+        assertFalse(state.isEmpty)
+    }
+
+    @Test
+    fun theEmptyMessageQuotesTheSearch() {
+        assertEquals(
+            "No entries match \u201cwalk\u201d.",
+            loaded(null).copy(query = "  walk ").filteredEmptyMessage,
+        )
+    }
+
+    /** Both narrowings in one sentence, rather than two messages stacked. */
+    @Test
+    fun theEmptyMessageNamesTheDayAndTheSearchTogether() {
+        assertEquals(
+            "Nothing written yesterday matches \u201cwalk\u201d.",
+            loaded(DateAnchor.Yesterday).copy(query = "walk").filteredEmptyMessage,
+        )
+        // Built from formatDay rather than spelled out: whether the day is zero-padded is the
+        // formatter's business, and this test is about the sentence around it.
+        val picked = LocalDate(2026, 1, 3)
+        assertEquals(
+            "Nothing written on ${formatDay(picked)} matches \u201cwalk\u201d.",
+            loaded(DateAnchor.On(picked)).copy(query = "walk").filteredEmptyMessage,
+        )
+    }
+
+    /** A blank search is no search: the date-only wording is unchanged. */
+    @Test
+    fun aBlankSearchLeavesTheDateMessageAsItWas() {
+        assertEquals(
+            "Nothing written today.",
+            loaded(DateAnchor.Today).copy(query = "   ").filteredEmptyMessage,
+        )
     }
 }

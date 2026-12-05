@@ -4,8 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.exclude
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -82,19 +82,22 @@ private fun MainNavBarContent(navController: NavController, selected: MainTab) {
                 // launchSingleTop is load-bearing. Two taps in quick succession must not stack two
                 // composers, because both would resolve the same graph-scoped view model and the
                 // second would reset the first one's draft.
-                navController.navigate(CreateJournal) { launchSingleTop = true }
+                navController.navigate(CreateJournal()) { launchSingleTop = true }
             },
         ),
         modifier = Modifier
-            // safeDrawing *minus* the keyboard, and the exclusion is the whole point.
-            // `safeDrawing.bottom` is `maxOf(displayCutout, ime, systemBars)`, so a plain
-            // `safeDrawingPadding()` here lifted the whole bar up with the keyboard — the tabs
-            // would ride above the composer every time someone started typing. The bar belongs to
-            // the window, not to the text field: it stays put and lets the keyboard cover it.
-            .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
+            // Sideways, the safe area: cutouts and landscape navigation bars.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            // Downwards, BottomOffset rather than a safeDrawing inset — see its KDoc for why the
+            // two navigation modes need different answers. It also never includes the keyboard,
+            // which is the point: `safeDrawing.bottom` does, and padding by it lifted the whole bar
+            // up with the keyboard, tabs riding above the composer every time someone typed. The
+            // bar belongs to the window, not to the text field: it stays put and lets the keyboard
+            // cover it.
             .padding(
-                horizontal = spacing.margin,
-                vertical = FloatingNavBarDefaults.ScreenOffset,
+                start = spacing.margin,
+                end = spacing.margin,
+                bottom = FloatingNavBarDefaults.BottomOffset,
             ),
     )
 }

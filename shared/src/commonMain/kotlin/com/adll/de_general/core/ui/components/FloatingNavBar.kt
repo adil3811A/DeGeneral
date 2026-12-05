@@ -2,6 +2,9 @@ package com.adll.de_general.core.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -172,17 +176,57 @@ private fun ToolbarTab(item: NavBarItem) {
 
 object FloatingNavBarDefaults {
     /**
+     * The row's height. Material lays the toolbar-plus-FAB out at the large FAB's 80dp whatever
+     * the content, with the 72dp capsule centred in it — so about 4dp of this is empty above and
+     * below the capsule.
+     */
+    internal val BarHeight: Dp = 80.dp
+
+    /** Room between the bar's top and a screen's last row, so a card never looks pinned to it. */
+    internal val ContentGap: Dp = 8.dp
+
+    /** How far above the system's buttons the bar sits on a 3-button phone. */
+    val ScreenOffset: Dp = 8.dp
+
+    /**
+     * Where the bar's bottom edge sits, measured up from the bottom of the window.
+     *
+     * Not simply "above the navigation bar", which is what left a band of dead space under it on
+     * gesture-navigation phones. The two navigation modes differ in what the bottom strip is:
+     *
+     *  - **3-button:** the strip holds buttons, so it is a `tappableElement` inset and the bar
+     *    must stay off it — [ScreenOffset] above the buttons.
+     *  - **Gesture:** the strip holds only the home handle and is not tappable (`tappableElement`
+     *    is zero), so the bar comes down to rest directly on top of it. Lower than that and the
+     *    handle would be drawn over the bar.
+     *
+     * Hence the larger of the two. On iOS the home indicator plays the gesture strip's part.
+     */
+    val BottomOffset: Dp
+        @Composable get() {
+            val density = LocalDensity.current
+            val navigationBars = WindowInsets.navigationBars.getBottom(density)
+            val tappable = WindowInsets.tappableElement.getBottom(density)
+            return with(density) {
+                maxOf(navigationBars, tappable + ScreenOffset.roundToPx()).toDp()
+            }
+        }
+
+    /**
      * How much bottom padding a screen owes the bar.
      *
-     * Material sizes the toolbar-plus-FAB row to 80dp, and it sits [ScreenOffset] off the bottom
-     * edge; the remainder is the gap that keeps a card from looking pinned to it. A component
-     * dimension, not a spacing decision, which is why it lives here rather than in
-     * `MindfulSpacing`.
+     * Screens pad themselves with `safeDrawing`, which already keeps them above the system
+     * navigation strip, so this is only what the bar adds above that: its offset, its height and
+     * [ContentGap], less the strip the screen has already stepped over. It follows [BottomOffset],
+     * so a screen leaves exactly as much room as the bar takes on this phone and no more.
      */
-    val ContentInset: Dp = 96.dp
-
-    /** The bar's distance from the bottom edge, inside the window's safe area. */
-    val ScreenOffset: Dp = 16.dp
+    val ContentInset: Dp
+        @Composable get() {
+            val navigationBars = with(LocalDensity.current) {
+                WindowInsets.navigationBars.getBottom(this).toDp()
+            }
+            return (BottomOffset + BarHeight + ContentGap - navigationBars).coerceAtLeast(0.dp)
+        }
 
     /**
      * One tab's width.

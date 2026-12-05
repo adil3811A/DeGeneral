@@ -4,9 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adll.de_general.core.ai.EngineState
 import com.adll.de_general.core.ai.LlmEngine
+import com.adll.de_general.core.ai.PROMPT_CHAR_BUDGET
 import com.adll.de_general.feature.chat.data.ChatRepository
 import com.adll.de_general.feature.chat.domain.ChatMessage
-import com.adll.de_general.feature.chat.domain.buildPrompt
+import com.adll.de_general.feature.chat.domain.fitPrompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -59,6 +60,15 @@ data class ChatUiState(
      * survives rotation, like the composer's discard dialog.
      */
     val confirmingClear: Boolean = false,
+
+    /**
+     * The last prompt had to leave out the oldest turns, because the model could not hold them.
+     *
+     * Not a [notice]: a notice is about a moment and can be dismissed, and this describes the
+     * conversation itself — it stays true until the chat is cleared, because a conversation only
+     * gets longer.
+     */
+    val olderTurnsHidden: Boolean = false,
 ) {
     val canSend: Boolean get() = draft.isNotBlank() && !sending
 
@@ -92,7 +102,17 @@ data class ChatUiState(
      * button is disabled otherwise, rather than offering to delete nothing.
      */
     val canClear: Boolean get() = messages.isNotEmpty() || streamingReply != null
+
+    /**
+     * What the screen says when [olderTurnsHidden]. No count of turns or tokens: the budget is an
+     * estimate, and the app does not show numbers it did not measure.
+     */
+    val olderTurnsNote: String?
+        get() = if (olderTurnsHidden) OLDER_TURNS_HIDDEN_NOTE else null
 }
+
+internal const val OLDER_TURNS_HIDDEN_NOTE =
+    "Earlier messages are beyond what the model can see. Clear chat to start fresh."
 
 /**
  * Drives the chat screen.
@@ -239,7 +259,14 @@ class ChatViewModel(
                 replyJob?.cancelAndJoin()
                 replyJob = null
                 repository.clear()
-                _uiState.update { it.copy(sending = false, streamingReply = null, notice = null) }
+                _uiState.update {
+                    it.copy(
+                        sending = false,
+                        streamingReply = null,
+                        notice = null,
+                        olderTurnsHidden = false,
+                    )
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Exception) {
@@ -280,12 +307,15 @@ class ChatViewModel(
      */
     private suspend fun generateReply() {
         val context = repository.journalContext()
-        val prompt = buildPrompt(context, repository.messages())
+        val fitted = fitPrompt(context, repository.messages(), PROMPT_CHAR_BUDGET)
+        val prompt = fitted.prompt
 
         if (!_uiState.value.canGenerate) {
             _uiState.update { it.copy(sending = false, notice = engineNotice()) }
             return
         }
+
+        _uiState.update { it.copy(olderTurnsHidden = fitted.droppedTurns > 0) }
 
         val reply = StringBuilder()
         var tokens = 0

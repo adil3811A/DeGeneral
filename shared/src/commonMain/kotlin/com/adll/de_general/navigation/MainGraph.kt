@@ -12,11 +12,14 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
+import androidx.navigation.toRoute
+import com.adll.de_general.core.ui.components.rememberTextFilePicker
 import com.adll.de_general.di.AppContainer
 import com.adll.de_general.feature.chat.ui.ChatScreen
 import com.adll.de_general.feature.chat.ui.ChatViewModel
 import com.adll.de_general.feature.journal.ui.CreateJournalScreen
 import com.adll.de_general.feature.journal.ui.CreateJournalViewModel
+import com.adll.de_general.feature.journal.ui.EntryDetailScreen
 import com.adll.de_general.feature.journal.ui.JournalScreen
 import com.adll.de_general.feature.journal.ui.JournalViewModel
 import com.adll.de_general.feature.onboarding.domain.GemmaThreeOneB
@@ -26,8 +29,9 @@ import com.adll.de_general.feature.settings.ui.SettingsViewModel
 /**
  * Everything after setup.
  *
- * Three tabs switched between by `MainNavBar`, plus [CreateJournal] as a fourth flat sibling that
- * is not a tab — it is pushed onto the stack, and the bar hides itself because no tab matches it.
+ * Three tabs switched between by `MainNavBar`, plus [EntryDetail] and [CreateJournal] as flat
+ * siblings that are not tabs — they are pushed onto the stack, and the bar hides itself because no
+ * tab matches them.
  * The bar itself is not built here: it sits beside the `NavHost` in [AppNavHost] so that a tab
  * switch does not drag it through the host's slide-and-fade transition.
  */
@@ -66,16 +70,53 @@ fun NavGraphBuilder.mainGraph(navController: NavController, container: AppContai
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             JournalScreen(
                 state = state,
-                onDelete = viewModel::deleteEntry,
+                onOpen = { id ->
+                    navController.navigate(EntryDetail(id)) { launchSingleTop = true }
+                },
+                onRequestDelete = viewModel::requestDelete,
+                onCancelDelete = viewModel::cancelDelete,
+                onConfirmDelete = viewModel::confirmDelete,
                 onDismissError = viewModel::dismissError,
                 onFilterChange = viewModel::onFilterChange,
+                onQueryChange = viewModel::onQueryChange,
+                onShowAll = viewModel::showAll,
                 onOpenDatePicker = viewModel::openDatePicker,
                 onDismissDatePicker = viewModel::dismissDatePicker,
                 onDatePicked = viewModel::onDatePicked,
             )
         }
 
+        composable<EntryDetail> { backStackEntry ->
+            val id = backStackEntry.toRoute<EntryDetail>().id
+            // The archive's own view model, not one of this page's: it already observes every
+            // entry, so an edit saved in the composer reaches this page with no refresh logic.
+            val viewModel = journalViewModel(backStackEntry, navController, container)
+            val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val entry = state.entries.firstOrNull { it.id == id }
+
+            // Gone once the archive has loaded and the entry is not in it: deleted from this page,
+            // or by anything else. Pops back rather than leaving an empty page up.
+            val gone = !state.loading && entry == null
+            LaunchedEffect(gone) {
+                if (gone) navController.popIfCurrent(backStackEntry)
+            }
+
+            EntryDetailScreen(
+                entry = entry,
+                zone = state.zone,
+                confirmingDelete = entry != null && state.pendingDelete?.id == entry.id,
+                onBack = { navController.popIfCurrent(backStackEntry) },
+                onEdit = {
+                    navController.navigate(CreateJournal(entryId = id)) { launchSingleTop = true }
+                },
+                onRequestDelete = { entry?.let(viewModel::requestDelete) },
+                onCancelDelete = viewModel::cancelDelete,
+                onConfirmDelete = viewModel::confirmDelete,
+            )
+        }
+
         composable<CreateJournal> { backStackEntry ->
+            val entryId = backStackEntry.toRoute<CreateJournal>().entryId
             val viewModel = createJournalViewModel(backStackEntry, navController, container)
             val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -84,7 +125,7 @@ fun NavGraphBuilder.mainGraph(navController: NavController, container: AppContai
             // merely wasteful; for a half-written entry it would silently throw the entry away.
             // `remember(key)` runs this exactly once per entry, and `startComposing` is a no-op
             // when asked for the id it already holds.
-            remember(backStackEntry.id) { viewModel.startComposing(backStackEntry.id) }
+            remember(backStackEntry.id) { viewModel.startComposing(backStackEntry.id, entryId) }
 
             // The screen has no NavController, so it closes itself through state. acknowledgeClose
             // clears only that flag — the draft stays put so the 320 ms exit animation renders the
@@ -124,9 +165,30 @@ fun NavGraphBuilder.mainGraph(navController: NavController, container: AppContai
         composable<Settings> { backStackEntry ->
             val viewModel = settingsViewModel(backStackEntry, navController, container)
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            val transfer by viewModel.transferState.collectAsStateWithLifecycle()
+
+            // The system file picker lives here rather than in the screen: on Android it needs an
+            // activity's result registry, which a preview does not have. The text to save is asked
+            // for only once a destination has been chosen — see rememberTextFilePicker.
+            val picker = rememberTextFilePicker(
+                textToSave = viewModel::exportText,
+                onSaved = viewModel::onExportFinished,
+                onOpened = viewModel::onImportOpened,
+            )
+
             SettingsScreen(
                 themeMode = themeMode,
                 onThemeModeChange = viewModel::setThemeMode,
+                transfer = transfer,
+                onExport = {
+                    viewModel.onExportRequested()
+                    picker.save(viewModel.exportFileName())
+                },
+                onImport = {
+                    viewModel.onImportRequested()
+                    picker.open()
+                },
+                onDismissTransferMessage = viewModel::dismissTransferMessage,
             )
         }
     }
@@ -229,6 +291,16 @@ private fun settingsViewModel(
         navController.getBackStackEntry<MainGraph>()
     }
     return viewModel(parentEntry) {
-        SettingsViewModel(container.themePreferences)
+        SettingsViewModel(container.themePreferences, container.journalTransfer)
     }
+}
+
+/**
+ * Pops [entry], and only if it is still on top.
+ *
+ * A double tap on Back — or Back racing the "entry is gone" pop — would otherwise pop twice, and
+ * the second pop would take the Journal tab with it.
+ */
+private fun NavController.popIfCurrent(entry: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == entry.id) popBackStack()
 }

@@ -44,7 +44,19 @@ data object Journal
  * `[CreateJournal, MainGraph]`, matches no tab, returns null, and the bar fades itself out.
  */
 @Serializable
-data object CreateJournal
+data class CreateJournal(
+    /** Null writes a new entry; an id opens that saved entry for editing. */
+    val entryId: Long? = null,
+)
+
+/**
+ * One saved entry, in full, with Edit and Delete.
+ *
+ * Flat inside [MainGraph] for the same reason [CreateJournal] is: nested under [Journal], the
+ * hierarchy walk in [selectedTab] would find [Journal] and leave the bottom bar up over it.
+ */
+@Serializable
+data class EntryDetail(val id: Long)
 
 /** Not built yet — see `feature/settings/ui/SettingsScreen.kt`. */
 @Serializable

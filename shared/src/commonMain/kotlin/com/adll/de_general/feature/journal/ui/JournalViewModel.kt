@@ -11,6 +11,7 @@ import com.adll.de_general.feature.journal.domain.canAnchorTo
 import com.adll.de_general.feature.journal.domain.entriesOn
 import com.adll.de_general.feature.journal.domain.formatDay
 import com.adll.de_general.feature.journal.domain.pickerMillisToDate
+import com.adll.de_general.feature.journal.domain.searchEntries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +56,15 @@ data class JournalUiState(
 
     /** The day picker is open. Held here so it survives rotation, like the composer's. */
     val pickingDate: Boolean = false,
+
+    /** What is typed in the search field. Narrows the archive together with [filter]. */
+    val query: String = "",
+
+    /**
+     * The "Delete this entry?" dialog is up, for this entry. Held here rather than in the screen so
+     * it survives rotation, like the chat's clear dialog.
+     */
+    val pendingDelete: JournalEntry? = null,
 ) {
     /**
      * Distinct from "no entries loaded yet".
@@ -64,8 +74,9 @@ data class JournalUiState(
      */
     val isEmpty: Boolean get() = !loading && entries.isEmpty()
 
-    /** What the list draws: [entries] narrowed to [filter]'s day. */
-    val visibleEntries: List<JournalEntry> get() = entriesOn(entries, filter, nowMillis, zone)
+    /** What the list draws: [entries] narrowed to [filter]'s day, then to [query]. */
+    val visibleEntries: List<JournalEntry>
+        get() = searchEntries(entriesOn(entries, filter, nowMillis, zone), query)
 
     /**
      * There are entries, just none on the filtered day. Distinct from [isEmpty], which means
@@ -75,13 +86,27 @@ data class JournalUiState(
     val isFilteredEmpty: Boolean
         get() = !loading && entries.isNotEmpty() && visibleEntries.isEmpty()
 
-    /** What the list says when [isFilteredEmpty]. Null when showing all. */
+    /**
+     * What the list says when [isFilteredEmpty]. Null when showing all.
+     *
+     * One sentence for both narrowings, so "Yesterday" plus "walk" reads as one question rather
+     * than two stacked messages. The query is quoted back exactly as typed, trimmed.
+     */
     val filteredEmptyMessage: String?
-        get() = when (val current = filter) {
-            null -> null
-            DateAnchor.Today -> "Nothing written today."
-            DateAnchor.Yesterday -> "Nothing written yesterday."
-            is DateAnchor.On -> "Nothing written on ${formatDay(current.date)}."
+        get() {
+            val searched = query.trim()
+            val day = when (val current = filter) {
+                null -> null
+                DateAnchor.Today -> "today"
+                DateAnchor.Yesterday -> "yesterday"
+                is DateAnchor.On -> "on ${formatDay(current.date)}"
+            }
+            return when {
+                searched.isEmpty() && day == null -> null
+                searched.isEmpty() -> "Nothing written $day."
+                day == null -> "No entries match \u201c$searched\u201d."
+                else -> "Nothing written $day matches \u201c$searched\u201d."
+            }
         }
 
     /** Where the picker opens: the filtered day, or today when showing all. */
@@ -123,7 +148,24 @@ class JournalViewModel(
         }
     }
 
-    fun deleteEntry(entry: JournalEntry) {
+    /** The card's Delete button. Asks first — see [confirmDelete]. */
+    fun requestDelete(entry: JournalEntry) {
+        _uiState.update { it.copy(pendingDelete = entry) }
+    }
+
+    fun cancelDelete() {
+        _uiState.update { it.copy(pendingDelete = null) }
+    }
+
+    /**
+     * Deletes the entry the dialog was asked about.
+     *
+     * There is no trash and, since Android backup was turned off, no copy anywhere else — the
+     * dialog is the only thing between a mis-tap and a lost entry, which is why it exists.
+     */
+    fun confirmDelete() {
+        val entry = _uiState.value.pendingDelete ?: return
+        _uiState.update { it.copy(pendingDelete = null) }
         viewModelScope.launch {
             try {
                 repository.delete(entry)
@@ -151,6 +193,18 @@ class JournalViewModel(
         _uiState.update {
             it.copy(filter = filter, pickingDate = false, nowMillis = now(), zone = zone())
         }
+    }
+
+    fun onQueryChange(text: String) {
+        _uiState.update { it.copy(query = text) }
+    }
+
+    /**
+     * "Show all" — the way back from an empty result. Clears both the day and the search, because
+     * either one alone might still leave the list empty and the button would look broken.
+     */
+    fun showAll() {
+        _uiState.update { it.copy(filter = null, query = "", nowMillis = now(), zone = zone()) }
     }
 
     fun openDatePicker() {

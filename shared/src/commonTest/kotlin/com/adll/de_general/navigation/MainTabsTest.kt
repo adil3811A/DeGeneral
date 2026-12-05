@@ -45,7 +45,14 @@ class MainTabsTest {
      */
     @Test
     fun createJournalIsNotATab() {
-        assertTrue(MainTab.entries.none { it.route == CreateJournal })
+        // By class: `selectedTab` matches routes by class, and CreateJournal now carries an id.
+        assertTrue(MainTab.entries.none { it.route::class == CreateJournal::class })
+    }
+
+    /** The entry page is full-screen too, and hides the bar the same way. */
+    @Test
+    fun entryDetailIsNotATab() {
+        assertTrue(MainTab.entries.none { it.route::class == EntryDetail::class })
     }
 
     @Test

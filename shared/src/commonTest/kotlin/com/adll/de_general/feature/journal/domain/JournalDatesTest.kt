@@ -58,7 +58,7 @@ class JournalDatesTest {
     fun aPickedDateIsStampedAtTheSameTimeOfDay() {
         val stamped = resolveAnchor(DateAnchor.On(LocalDate(2026, 1, 3)), now, newYork)
 
-        assertEquals("Saturday, Jan 03, 2026", formatDay(stamped, newYork))
+        assertEquals("Saturday, Jan 3, 2026", formatDay(stamped, newYork))
         assertEquals("08:45 PM", formatTime(stamped, newYork))
     }
 
@@ -210,5 +210,52 @@ class JournalDatesTest {
     fun theShortDayDropsTheWeekday() {
         assertEquals("Oct 22, 2026", formatShortDay(LocalDate(2026, 10, 22)))
         assertEquals("Jan 3, 2026", formatShortDay(LocalDate(2026, 1, 3)))
+    }
+
+    // reanchor — where an *edited* entry lands. Unlike resolveAnchor, it keeps the time the entry
+    // was first written rather than stamping the time it was edited.
+
+    @Test
+    fun editingWithoutChangingTheDayKeepsTheTimestampExactly() {
+        val earlierToday = now - 3 * 3_600_000L - 123L
+
+        assertEquals(earlierToday, reanchor(earlierToday, DateAnchor.Today, now, newYork))
+    }
+
+    @Test
+    fun movingAnEntryToAnotherDayKeepsItsTimeOfDay() {
+        val thisMorning = now - 12 * 3_600_000L
+        assertEquals("08:45 AM", formatTime(thisMorning, newYork))
+
+        val moved = reanchor(thisMorning, DateAnchor.On(LocalDate(2026, 10, 1)), now, newYork)
+
+        assertEquals(LocalDate(2026, 10, 1), localDateAt(moved, newYork))
+        assertEquals("08:45 AM", formatTime(moved, newYork))
+    }
+
+    /**
+     * Last night's 22:00 entry moved to "Today" at 20:45 would land an hour and a quarter in the
+     * future, and sit at the top of the journal until then. It lands on now instead.
+     */
+    @Test
+    fun movingAnEntryForwardNeverFilesItInTheFuture() {
+        val lastNightAtTen = now - (22 * 3_600_000L + 45 * 60_000L)
+        assertEquals("10:00 PM", formatTime(lastNightAtTen, newYork))
+        assertEquals(LocalDate(2026, 10, 21), localDateAt(lastNightAtTen, newYork))
+
+        assertEquals(now, reanchor(lastNightAtTen, DateAnchor.Today, now, newYork))
+    }
+
+    /** The spring-forward gap again: 02:30 does not exist on 8 March, and nothing throws. */
+    @Test
+    fun movingAnEntryIntoASpringForwardGapStillLandsOnThatDay() {
+        val springForward = LocalDate(2026, 3, 8)
+        // 02:30 AM on Tuesday 10 March, as in the resolveAnchor case above.
+        val halfPastTwo = 1_773_124_200_000L
+
+        val moved = reanchor(halfPastTwo, DateAnchor.On(springForward), now, newYork)
+
+        assertEquals(springForward, localDateAt(moved, newYork))
+        assertEquals("03:30 AM", formatTime(moved, newYork))
     }
 }

@@ -59,6 +59,9 @@ kotlin {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.compose.uiTooling)
             implementation(libs.ktor.client.okhttp)
+            // The system file picker for journal export / import (TextFilePicker.android.kt).
+            // Already on the app's classpath through :androidApp; this makes it visible here.
+            implementation(libs.androidx.activity.compose)
         }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)

@@ -47,9 +47,8 @@ internal const val CONTEXT_HEADING = "Recent journal entries, newest first:"
  * omits the heading entirely rather than sending an empty section, which reads to a model as
  * "there are entries and they are blank".
  *
- * The transcript is replayed in full. A 1B model's context window is small, but truncating is a
- * decision that belongs where the token count is known, and nothing counts tokens today because
- * nothing tokenises.
+ * Everything it is given goes in. Deciding what to leave out so the prompt fits the model's window
+ * is [fitPrompt]'s job; this function only spells the turns.
  *
  * Returns an empty string for an empty [turns] — there is nothing to ask.
  */
@@ -93,4 +92,82 @@ private fun StringBuilder.appendTurn(role: ChatRole, text: String) {
     append(text)
     append(TURN_END)
     append('\n')
+}
+
+/** The longest a journal entry may be once it has to share the window with a long conversation. */
+internal const val CONTEXT_ENTRY_MAX_CHARS = 600
+
+/**
+ * A prompt that fits, and how many of the oldest turns had to be left out of it.
+ *
+ * [droppedTurns] is what the chat screen reads to say "earlier messages are beyond what the model
+ * can see". Nothing is deleted — the turns are still in the database and on screen; they are only
+ * missing from what the model is handed.
+ */
+data class FittedPrompt(val prompt: String, val droppedTurns: Int)
+
+/**
+ * [buildPrompt], trimmed until it is no longer than [budgetChars].
+ *
+ * The transcript lives in the database and grows across days, so replaying it whole eventually
+ * outgrows the model's window. This sheds in a fixed order, stopping the moment the prompt fits:
+ *
+ *  1. cap each journal entry at [CONTEXT_ENTRY_MAX_CHARS];
+ *  2. drop the oldest turns, one at a time;
+ *  3. drop the journal entries altogether;
+ *  4. last resort — keep only the **end** of the newest message, the part most recently typed.
+ *
+ * What always survives: [SYSTEM_FRAMING], and the newest turn. After dropping, the first kept turn
+ * is always a `user` turn — the framing is folded into the first user turn, so a transcript that
+ * opened on the model's words would have nowhere to put it.
+ *
+ * Earlier turns go before journal context because the person can see the conversation and can
+ * clear it; the entries are the only thing that tells the model who it is talking to.
+ */
+internal fun fitPrompt(
+    journalContext: List<String>,
+    turns: List<ChatMessage>,
+    budgetChars: Int,
+): FittedPrompt {
+    val full = buildPrompt(journalContext, turns)
+    if (full.length <= budgetChars) return FittedPrompt(full, droppedTurns = 0)
+
+    var context = journalContext.map(::capEntry)
+    var kept = turns
+    fun current() = buildPrompt(context, kept)
+    fun fitted() = FittedPrompt(current(), droppedTurns = turns.size - kept.size)
+
+    if (current().length <= budgetChars) return fitted()
+
+    while (kept.size > 1) {
+        kept = dropOldest(kept)
+        if (current().length <= budgetChars) return fitted()
+    }
+
+    context = emptyList()
+    if (current().length <= budgetChars) return fitted()
+
+    val newest = kept.last()
+    val overhead = buildPrompt(context, listOf(newest.copy(text = ""))).length
+    val room = (budgetChars - overhead).coerceAtLeast(0)
+    kept = listOf(newest.copy(text = newest.text.trim().takeLast(room)))
+    return fitted()
+}
+
+/** One entry, cut to [CONTEXT_ENTRY_MAX_CHARS] with an ellipsis so the model can tell it was cut. */
+private fun capEntry(entry: String): String {
+    val trimmed = entry.trim()
+    if (trimmed.length <= CONTEXT_ENTRY_MAX_CHARS) return trimmed
+    return trimmed.take(CONTEXT_ENTRY_MAX_CHARS).trimEnd() + "…"
+}
+
+/**
+ * [turns] without its oldest turn, and without any `model` turns that would then lead it.
+ *
+ * Never empties the list: the newest turn is what is being answered.
+ */
+private fun dropOldest(turns: List<ChatMessage>): List<ChatMessage> {
+    var rest = turns.drop(1)
+    while (rest.size > 1 && rest.first().chatRole != ChatRole.User) rest = rest.drop(1)
+    return rest
 }

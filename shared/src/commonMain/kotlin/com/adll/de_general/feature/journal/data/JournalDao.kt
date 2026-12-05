@@ -15,6 +15,13 @@ interface JournalDao {
     @Insert
     suspend fun insert(entry: JournalEntry): Long
 
+    /**
+     * Several rows in one transaction — an import either lands whole or not at all, never as the
+     * first half of a file.
+     */
+    @Insert
+    suspend fun insertAll(entries: List<JournalEntry>)
+
     @Update
     suspend fun update(entry: JournalEntry)
 

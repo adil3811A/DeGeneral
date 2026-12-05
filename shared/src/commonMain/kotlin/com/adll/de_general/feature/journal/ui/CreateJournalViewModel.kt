@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adll.de_general.core.ai.EngineState
 import com.adll.de_general.core.ai.LlmEngine
+import com.adll.de_general.core.ai.PROMPT_CHAR_BUDGET
 import com.adll.de_general.feature.journal.data.JournalRepository
 import com.adll.de_general.feature.journal.domain.DateAnchor
+import com.adll.de_general.feature.journal.domain.JournalEntry
 import com.adll.de_general.feature.journal.domain.JournalMood
 import com.adll.de_general.feature.journal.domain.addTags
 import com.adll.de_general.feature.journal.domain.anchorDate
@@ -13,9 +15,13 @@ import com.adll.de_general.feature.journal.domain.anchorFor
 import com.adll.de_general.feature.journal.domain.buildPolishPrompt
 import com.adll.de_general.feature.journal.domain.buildTitlePrompt
 import com.adll.de_general.feature.journal.domain.canAnchorTo
+import com.adll.de_general.feature.journal.domain.decodeTags
 import com.adll.de_general.feature.journal.domain.formatDay
+import com.adll.de_general.feature.journal.domain.journalMoodOrNull
+import com.adll.de_general.feature.journal.domain.localDateAt
 import com.adll.de_general.feature.journal.domain.normalizeSuggestedTitle
 import com.adll.de_general.feature.journal.domain.pickerMillisToDate
+import com.adll.de_general.feature.journal.domain.reanchor
 import com.adll.de_general.feature.journal.domain.resolveAnchor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -141,13 +147,38 @@ data class CreateJournalUiState(
 
     /** e.g. "Gemma 3 1B · Q4_K_M", derived from the pinned spec by the graph. */
     val modelLabel: String = "",
+
+    /**
+     * The entry being edited, exactly as it was loaded. Null when writing a new one.
+     *
+     * Kept whole rather than as an id, because it is the baseline twice over: [hasDraft] compares
+     * the fields against it, and Save keeps its timestamp when the date was not changed.
+     */
+    val editing: JournalEntry? = null,
+
+    /**
+     * An edit was asked for and the entry is still being read. Save waits for it — saving now would
+     * write the blank fields over the entry, or worse, as a new one.
+     */
+    val loadingEntry: Boolean = false,
 ) {
 
-    /** An entry is its body. A title alone is a label for nothing. */
-    val canSave: Boolean get() = body.isNotBlank() && !saving
+    val isEditing: Boolean get() = editing != null || loadingEntry
 
-    /** Whether closing would throw anything away. */
+    /** An entry is its body. A title alone is a label for nothing. */
+    val canSave: Boolean get() = body.isNotBlank() && !saving && !loadingEntry
+
+    /**
+     * Whether closing would throw anything away.
+     *
+     * For an edit, that means "differs from what was loaded" — opening an entry and backing out
+     * untouched must not ask "Discard?". The date is compared as a day, because that is all the
+     * anchor can express.
+     */
     val hasDraft: Boolean
+        get() = editing?.let { differsFrom(it) } ?: (!loadingEntry && hasNewDraft)
+
+    private val hasNewDraft: Boolean
         get() = title.isNotBlank() || body.isNotBlank() || tags.isNotEmpty() ||
             tagDraft.isNotBlank() || mood != null || anchor != DateAnchor.Today
 
@@ -191,9 +222,38 @@ data class CreateJournalUiState(
      * has not happened yet. A time captured when the composer opened would be minutes stale by the
      * time anyone read it back — a number the app did not measure, wearing the clothes of one.
      */
-    val dateCaption: String get() = "Saved with the time of day you press Save."
+    val dateCaption: String
+        get() = if (isEditing) {
+            // An edit keeps its time of day even when it moves day — see `reanchor`.
+            "Keeps the time of day it was first written."
+        } else {
+            "Saved with the time of day you press Save."
+        }
 
     val isBackdated: Boolean get() = anchor != DateAnchor.Today
+
+    /** What the page is called. */
+    val heading: String get() = if (isEditing) "Edit entry" else "New entry"
+
+    /** The discard dialog, which means something different for a saved entry than a new one. */
+    val discardTitle: String
+        get() = if (isEditing) "Discard your changes?" else "Discard this entry?"
+
+    val discardMessage: String
+        get() = if (isEditing) {
+            "The entry stays as it was last saved."
+        } else {
+            "Nothing has been saved yet, so this cannot be undone."
+        }
+
+    val keepEditingLabel: String get() = if (isEditing) "Keep editing" else "Keep writing"
+
+    private fun differsFrom(entry: JournalEntry): Boolean =
+        body.trim() != entry.rawText ||
+            title.trim() != entry.title.orEmpty() ||
+            mood != journalMoodOrNull(entry.mood) ||
+            addTags(tags, tagDraft) != decodeTags(entry.tags) ||
+            anchorDate(anchor, nowMillis, zone) != localDateAt(entry.timestamp, zone)
 
     /** What the Refine button says. Two honest labels, rather than one spinner. */
     val refineLabel: String
@@ -273,7 +333,7 @@ class CreateJournalViewModel(
      * would throw the entry away. Calling this twice with the same id is a no-op, which is exactly
      * what a rotation does.
      */
-    fun startComposing(sessionKey: String) {
+    fun startComposing(sessionKey: String, entryId: Long? = null) {
         if (_uiState.value.sessionKey == sessionKey) return
         polishJob?.cancel()
         polishJob = null
@@ -282,7 +342,53 @@ class CreateJournalViewModel(
             modelLabel = _uiState.value.modelLabel,
             nowMillis = now(),
             zone = zone(),
+            loadingEntry = entryId != null,
         )
+        if (entryId != null) {
+            viewModelScope.launch { loadForEditing(sessionKey, entryId) }
+        }
+    }
+
+    /**
+     * Fills the fields from the saved entry [id].
+     *
+     * An entry that cannot be found — deleted between the tap and the read — or cannot be read
+     * closes the composer rather than leaving it open on blank fields. Blank fields there would be
+     * a trap: Save would write an empty-looking page over nothing, or as a brand new entry.
+     *
+     * Checks [sessionKey] after the read, so a slow load cannot pour one entry into a composer that
+     * has since been opened for another.
+     */
+    private suspend fun loadForEditing(sessionKey: String, id: Long) {
+        val entry = try {
+            repository.entry(id)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (failure: Exception) {
+            null
+        }
+        if (_uiState.value.sessionKey != sessionKey) return
+
+        if (entry == null) {
+            _uiState.update { it.copy(loadingEntry = false, finished = true) }
+            return
+        }
+
+        val moment = now()
+        val timeZone = zone()
+        _uiState.update {
+            it.copy(
+                editing = entry,
+                loadingEntry = false,
+                title = entry.title.orEmpty(),
+                body = entry.rawText,
+                mood = journalMoodOrNull(entry.mood),
+                tags = decodeTags(entry.tags),
+                anchor = anchorFor(localDateAt(entry.timestamp, timeZone), moment, timeZone),
+                nowMillis = moment,
+                zone = timeZone,
+            )
+        }
     }
 
     fun onTitleChange(text: String) {
@@ -389,6 +495,15 @@ class CreateJournalViewModel(
 
         val prompt = buildPolishPrompt(state.body)
         if (prompt.isEmpty()) return
+
+        // Refused, not truncated. An accepted refine *replaces* the body, so a prompt cut to fit
+        // would offer to swap a long entry for the first part of it. Checked before loading, so
+        // the person is not made to wait through 770 MB of disk reads to be told no.
+        if (prompt.length > PROMPT_CHAR_BUDGET) {
+            _uiState.update { it.copy(polish = PolishState.Failed(TOO_LONG_TO_REFINE)) }
+            return
+        }
+
         val wantsTitle = state.title.isBlank()
 
         polishJob?.cancel()
@@ -529,18 +644,31 @@ class CreateJournalViewModel(
         _uiState.update { it.copy(saving = true, errorMessage = null) }
         viewModelScope.launch {
             try {
-                repository.write(
-                    // Whatever is in the field, which after an accepted refine is the corrected
-                    // text. There is no second version to store: the swap happened in the editor
-                    // and `fixed_text` stays null for entries written here.
-                    rawText = state.body,
-                    title = state.title,
-                    mood = state.mood,
-                    // A tag left sitting in the field was still typed on purpose. Committing it
-                    // here is the difference between "I added three tags" and "I added two".
-                    tags = addTags(state.tags, state.tagDraft),
-                    timestamp = resolveAnchor(state.anchor, now(), zone()),
-                )
+                // A tag left sitting in the field was still typed on purpose. Committing it here is
+                // the difference between "I added three tags" and "I added two".
+                val tags = addTags(state.tags, state.tagDraft)
+                val editing = state.editing
+                if (editing != null) {
+                    repository.edit(
+                        entry = editing,
+                        rawText = state.body,
+                        title = state.title,
+                        mood = state.mood,
+                        tags = tags,
+                        timestamp = reanchor(editing.timestamp, state.anchor, now(), zone()),
+                    )
+                } else {
+                    repository.write(
+                        // Whatever is in the field, which after an accepted refine is the
+                        // corrected text. There is no second version to store: the swap happened
+                        // in the editor and `fixed_text` stays null for entries written here.
+                        rawText = state.body,
+                        title = state.title,
+                        mood = state.mood,
+                        tags = tags,
+                        timestamp = resolveAnchor(state.anchor, now(), zone()),
+                    )
+                }
                 _uiState.update { it.copy(saving = false, finished = true) }
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -603,3 +731,11 @@ class CreateJournalViewModel(
         else -> "The model isn't loaded, so there's nothing to refine with."
     }
 }
+
+/**
+ * Why Refine said no to a long entry.
+ *
+ * The prompt is checked against the model's window before anything loads. The output cap is a
+ * separate limit, already covered by the "check the end before you keep it" caption.
+ */
+internal const val TOO_LONG_TO_REFINE = "This entry is too long to refine in one go."

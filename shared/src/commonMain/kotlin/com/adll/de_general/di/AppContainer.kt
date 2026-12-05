@@ -9,10 +9,17 @@ import com.adll.de_general.core.data.ThemePreferences
 import com.adll.de_general.core.data.createDatabase
 import com.adll.de_general.feature.chat.data.ChatRepository
 import com.adll.de_general.feature.journal.data.JournalRepository
+import com.adll.de_general.feature.journal.domain.exportFileName
+import com.adll.de_general.feature.journal.domain.exportJournal
+import com.adll.de_general.feature.journal.domain.localDateAt
 import com.adll.de_general.feature.onboarding.domain.DeviceProbe
 import com.adll.de_general.feature.onboarding.domain.ModelInstaller
 import com.adll.de_general.feature.onboarding.domain.ModelStorage
+import com.adll.de_general.feature.settings.domain.ExportedJournal
+import com.adll.de_general.feature.settings.domain.ImportSummary
+import com.adll.de_general.feature.settings.domain.JournalTransfer
 import io.ktor.client.HttpClient
+import kotlinx.datetime.TimeZone
 
 /**
  * The few long-lived objects the app needs, built once at the platform entry point.
@@ -78,6 +85,33 @@ class AppContainer(
                 journalRepository.entries().take(count).map { it.rawText }
             },
             saveInsight = { text -> journalRepository.write(text) },
+        )
+    }
+
+    /**
+     * Export and import, tied to the journal here for the same reason [chatRepository] is:
+     * `feature/settings` must not import `feature/journal`, so Settings gets lambdas and two plain
+     * types, and this container is the one place that knows about both.
+     *
+     * The zone is read at each call, not captured once, so an export after travelling labels its
+     * headings in the zone the phone is in now. It only affects the human-readable headings —
+     * import reads the exact timestamps.
+     */
+    val journalTransfer: JournalTransfer by lazy {
+        JournalTransfer(
+            export = {
+                val entries = journalRepository.entries()
+                ExportedJournal(
+                    markdown = exportJournal(entries, TimeZone.currentSystemDefault()),
+                    entries = entries.size,
+                )
+            },
+            import = { markdown ->
+                journalRepository.importMarkdown(markdown)?.let {
+                    ImportSummary(it.imported, it.skipped, it.unreadable)
+                }
+            },
+            fileName = { exportFileName(localDateAt(now(), TimeZone.currentSystemDefault())) },
         )
     }
 

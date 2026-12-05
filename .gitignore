@@ -18,3 +18,5 @@ captures
 **/xcshareddata/WorkspaceSettings.xcsettings
 node_modules/
 androidApp/src/main/DeGeneral_keystore.jks
+# Signed release bundles. Built locally, uploaded to Play, never committed.
+androidApp/release/

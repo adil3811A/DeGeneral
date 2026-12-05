@@ -7,6 +7,7 @@ import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.format.DayOfWeekNames
 import kotlinx.datetime.format.MonthNames
+import kotlinx.datetime.format.Padding
 import kotlinx.datetime.format.char
 import kotlinx.datetime.minus
 import kotlinx.datetime.toInstant
@@ -38,7 +39,8 @@ private val DayFormat = LocalDate.Format {
     chars(", ")
     monthName(MonthNames.ENGLISH_ABBREVIATED)
     char(' ')
-    day()
+    // Unpadded: "Jan 3", as a person writes a date. `day()` alone zero-pads to "Jan 03".
+    day(padding = Padding.NONE)
     chars(", ")
     year()
 }
@@ -47,7 +49,8 @@ private val DayFormat = LocalDate.Format {
 private val ShortDayFormat = LocalDate.Format {
     monthName(MonthNames.ENGLISH_ABBREVIATED)
     char(' ')
-    day()
+    // Unpadded: "Jan 3", as a person writes a date. `day()` alone zero-pads to "Jan 03".
+    day(padding = Padding.NONE)
     chars(", ")
     year()
 }
@@ -120,6 +123,27 @@ fun resolveAnchor(anchor: DateAnchor, nowMillis: Long, zone: TimeZone): Long {
     return LocalDateTime(anchorDate(anchor, nowMillis, zone), timeOfDay)
         .toInstant(zone)
         .toEpochMilliseconds()
+}
+
+/**
+ * Where an **edited** entry lands when its date anchor is [anchor].
+ *
+ * [resolveAnchor] stamps the chosen day with the current time of day, which is right for a new
+ * entry and wrong for an old one — an entry written at 08:00 would quietly move to whenever it
+ * was edited. So:
+ *
+ *  - the same day as [original] keeps [original] **exactly**, to the millisecond;
+ *  - a different day keeps [original]'s time of day on the new date.
+ *
+ * Capped at [nowMillis]: moving last night's 22:00 entry to "Today" at 09:00 must not file it
+ * thirteen hours in the future, where it would sit at the top of the journal until then.
+ */
+fun reanchor(original: Long, anchor: DateAnchor, nowMillis: Long, zone: TimeZone): Long {
+    val written = Instant.fromEpochMilliseconds(original).toLocalDateTime(zone)
+    val date = anchorDate(anchor, nowMillis, zone)
+    if (date == written.date) return original
+    val moved = LocalDateTime(date, written.time).toInstant(zone).toEpochMilliseconds()
+    return minOf(moved, nowMillis)
 }
 
 /** Backdating only. There is no honest reason to file an entry on a day that has not happened. */

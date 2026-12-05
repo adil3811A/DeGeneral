@@ -187,14 +187,7 @@ private const val TOP_P = 0.95f
 private const val TOP_K = 40
 private const val REPEAT_PENALTY = 1.1f
 
-/** Long enough for a thoughtful paragraph, short enough that a slow phone still finishes. */
-private const val MAX_TOKENS = 512
-
-/**
- * The KV window. Gemma 3 handles far more, but every token of context costs memory on a device
- * that also has to hold the weights, and `ChatPrompt.kt` replays the whole transcript.
- */
-private const val CONTEXT_LENGTH = 4096
+// MAX_TOKENS and CONTEXT_LENGTH live in PromptBudget.kt, because the prompt builders read them too.
 
 /** Leave cores for the UI. Generation must not make the app feel frozen. */
 private const val THREADS = 4

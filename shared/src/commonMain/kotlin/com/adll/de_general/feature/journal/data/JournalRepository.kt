@@ -3,6 +3,8 @@ package com.adll.de_general.feature.journal.data
 import com.adll.de_general.feature.journal.domain.JournalEntry
 import com.adll.de_general.feature.journal.domain.JournalMood
 import com.adll.de_general.feature.journal.domain.encodeTags
+import com.adll.de_general.feature.journal.domain.mergeImport
+import com.adll.de_general.feature.journal.domain.parseExport
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -61,15 +63,73 @@ class JournalRepository(
     ): Long = dao.insert(
         JournalEntry(
             rawText = rawText.trim(),
-            fixedText = fixedText?.trim()?.takeIf { it.isNotEmpty() },
-            title = title?.trim()?.takeIf { it.isNotEmpty() },
+            fixedText = fixedText.blankToNull(),
+            title = title.blankToNull(),
             mood = mood?.name,
             tags = encodeTags(tags),
             timestamp = timestamp ?: now(),
         ),
     )
 
+    /**
+     * Rewrites [entry] with what the composer now holds, normalised exactly as [write] normalises
+     * a new one — so an edited entry and a fresh one cannot disagree about what "no title" means.
+     *
+     * [timestamp] is already resolved by `reanchor`, for the same reason [write]'s is: that needs a
+     * time zone, and this class does not know what one is.
+     *
+     * The id stays. The three AI columns stay too — **unless the text changed**. They are the
+     * model's reading of the old text (`fixed_text` is literally a corrected copy of it), and
+     * keeping them would leave a correction of words that are no longer there. Nothing fills them
+     * today, so this only matters once a batch pass does.
+     */
+    suspend fun edit(
+        entry: JournalEntry,
+        rawText: String,
+        title: String?,
+        mood: JournalMood?,
+        tags: List<String>,
+        timestamp: Long,
+    ) {
+        val text = rawText.trim()
+        val textChanged = text != entry.rawText
+        dao.update(
+            entry.copy(
+                rawText = text,
+                title = title.blankToNull(),
+                mood = mood?.name,
+                tags = encodeTags(tags),
+                timestamp = timestamp,
+                fixedText = if (textChanged) null else entry.fixedText,
+                feelingColor = if (textChanged) null else entry.feelingColor,
+                aiQuestion = if (textChanged) null else entry.aiQuestion,
+            ),
+        )
+    }
+
     suspend fun update(entry: JournalEntry) = dao.update(entry)
+
+    /**
+     * Reads a DeGeneral export and adds the entries this journal does not already have.
+     *
+     * Returns null when [markdown] is not an export at all. Otherwise the counts: added, skipped as
+     * already present (same timestamp and body — see `mergeImport`), and unreadable.
+     *
+     * Inserted oldest first, so ids rise with time the way they would have if the entries had been
+     * written here — the `id DESC` tiebreak in [JournalDao.observeAll] then means what it says.
+     */
+    suspend fun importMarkdown(markdown: String): ImportCounts? {
+        val parsed = parseExport(markdown) ?: return null
+        val fresh = mergeImport(dao.getAll(), parsed.entries)
+        if (fresh.isNotEmpty()) {
+            dao.insertAll(fresh.sortedBy { it.timestamp })
+        }
+        return ImportCounts(
+            imported = fresh.size,
+            skipped = parsed.entries.size - fresh.size,
+            unreadable = parsed.unreadable,
+        )
+    }
 
     suspend fun delete(entry: JournalEntry) = dao.delete(entry)
 
@@ -85,3 +145,9 @@ class JournalRepository(
 
     suspend fun deleteAll() = dao.deleteAll()
 }
+
+/** Trimmed, and null when nothing is left, so "absent" has one representation in the database. */
+private fun String?.blankToNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+/** What an import did. See [JournalRepository.importMarkdown]. */
+data class ImportCounts(val imported: Int, val skipped: Int, val unreadable: Int)

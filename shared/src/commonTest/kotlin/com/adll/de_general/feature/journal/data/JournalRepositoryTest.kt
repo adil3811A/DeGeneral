@@ -3,6 +3,8 @@ package com.adll.de_general.feature.journal.data
 import com.adll.de_general.feature.journal.domain.JournalEntry
 import com.adll.de_general.feature.journal.domain.JournalMood
 import com.adll.de_general.feature.journal.domain.decodeTags
+import com.adll.de_general.feature.journal.domain.encodeTags
+import com.adll.de_general.feature.journal.domain.exportJournal
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.TimeZone
 
 /**
  * A [JournalDao] with no Room and no database file.
@@ -39,6 +42,11 @@ internal class FakeJournalDao : JournalDao {
         val id = nextId++
         rows.value = rows.value + entry.copy(id = id)
         return id
+    }
+
+    override suspend fun insertAll(entries: List<JournalEntry>) {
+        failInsertWith?.let { throw IllegalStateException(it) }
+        rows.value = rows.value + entries.map { it.copy(id = nextId++) }
     }
 
     override suspend fun update(entry: JournalEntry) {
@@ -284,4 +292,138 @@ class JournalRepositoryTest {
 
         assertEquals(listOf("second", "first"), repository.entries().map { it.rawText })
     }
+
+    // edit — the same normalisation as write, applied to a row that already exists.
+
+    @Test
+    fun anEditIsNormalisedExactlyAsAWriteIs() = runTest {
+        val dao = FakeJournalDao()
+        val repository = repository(dao)
+        val id = repository.write("hello", title = "First")
+        val saved = dao.getById(id)!!
+
+        repository.edit(
+            entry = saved,
+            rawText = "  hello again  ",
+            title = "   ",
+            mood = JournalMood.Calm,
+            tags = listOf("rain", "Rain", " walk "),
+            timestamp = fixedNow - 1_000L,
+        )
+
+        val edited = dao.getById(id)!!
+        assertEquals(id, edited.id)
+        assertEquals("hello again", edited.rawText)
+        assertNull(edited.title)
+        assertEquals("Calm", edited.mood)
+        assertEquals(encodeTags(listOf("rain", "Rain", " walk ")), edited.tags)
+        assertEquals(fixedNow - 1_000L, edited.timestamp)
+        assertEquals(1, dao.getAll().size)
+    }
+
+    /** The AI columns describe the old text. Once the words change, they describe nothing. */
+    @Test
+    fun changingTheTextClearsTheAiColumns() = runTest {
+        val dao = FakeJournalDao()
+        val repository = repository(dao)
+        val id = repository.write("hello")
+        repository.saveAiResult(id, "Hello.", "#FF7A45", "Why?")
+
+        repository.edit(dao.getById(id)!!, "goodbye", null, null, emptyList(), fixedNow)
+
+        val edited = dao.getById(id)!!
+        assertNull(edited.fixedText)
+        assertNull(edited.feelingColor)
+        assertNull(edited.aiQuestion)
+    }
+
+    @Test
+    fun changingOnlyTheLabelsKeepsTheAiColumns() = runTest {
+        val dao = FakeJournalDao()
+        val repository = repository(dao)
+        val id = repository.write("hello")
+        repository.saveAiResult(id, "Hello.", "#FF7A45", "Why?")
+
+        repository.edit(
+            entry = dao.getById(id)!!,
+            rawText = "hello",
+            title = "A title",
+            mood = JournalMood.Calm,
+            tags = emptyList(),
+            timestamp = fixedNow,
+        )
+
+        val edited = dao.getById(id)!!
+        assertEquals("A title", edited.title)
+        assertEquals("Hello.", edited.fixedText)
+        assertEquals("#FF7A45", edited.feelingColor)
+        assertEquals("Why?", edited.aiQuestion)
+    }
+
+    // importMarkdown — an export file, read back into a journal that may already have entries.
+
+    @Test
+    fun anImportAddsWhatIsNewAndSkipsWhatIsThere() = runTest {
+        val dao = FakeJournalDao()
+        val repository = repository(dao)
+        repository.write("already here", timestamp = fixedNow - 1_000L)
+        val file = exportJournal(
+            listOf(
+                dao.getAll().single(),
+                JournalEntry(rawText = "new one", timestamp = fixedNow - 2_000L),
+            ),
+            TimeZone.UTC,
+        )
+
+        val counts = repository.importMarkdown(file)
+
+        assertEquals(ImportCounts(imported = 1, skipped = 1, unreadable = 0), counts)
+        assertEquals(listOf("already here", "new one"), repository.entries().map { it.rawText })
+    }
+
+    /** The same file twice adds nothing the second time. */
+    @Test
+    fun importingTheSameFileTwiceIsHarmless() = runTest {
+        val dao = FakeJournalDao()
+        val repository = repository(dao)
+        val file = exportJournal(
+            listOf(
+                JournalEntry(rawText = "one", timestamp = fixedNow - 2_000L),
+                JournalEntry(rawText = "two", timestamp = fixedNow - 1_000L),
+            ),
+            TimeZone.UTC,
+        )
+
+        repository.importMarkdown(file)
+        val second = repository.importMarkdown(file)
+
+        assertEquals(ImportCounts(imported = 0, skipped = 2, unreadable = 0), second)
+        assertEquals(2, dao.getAll().size)
+    }
+
+    /** Oldest first, so ids rise with time as if the entries had been written here. */
+    @Test
+    fun importedEntriesAreInsertedOldestFirst() = runTest {
+        val dao = FakeJournalDao()
+        val file = exportJournal(
+            listOf(
+                JournalEntry(rawText = "newer", timestamp = fixedNow),
+                JournalEntry(rawText = "older", timestamp = fixedNow - 1_000L),
+            ),
+            TimeZone.UTC,
+        )
+
+        repository(dao).importMarkdown(file)
+
+        assertEquals(listOf("older", "newer"), dao.rows.value.sortedBy { it.id }.map { it.rawText })
+    }
+
+    @Test
+    fun aFileThatIsNotAnExportAddsNothing() = runTest {
+        val dao = FakeJournalDao()
+
+        assertNull(repository(dao).importMarkdown("# My shopping list\n\n- eggs\n"))
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
 }

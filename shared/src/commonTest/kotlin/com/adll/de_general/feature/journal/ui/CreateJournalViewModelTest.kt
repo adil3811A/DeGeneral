@@ -2,6 +2,7 @@ package com.adll.de_general.feature.journal.ui
 
 import com.adll.de_general.core.ai.EngineState
 import com.adll.de_general.core.ai.LlmEngine
+import com.adll.de_general.core.ai.PROMPT_CHAR_BUDGET
 import com.adll.de_general.feature.journal.data.FakeJournalDao
 import com.adll.de_general.feature.journal.data.JournalRepository
 import com.adll.de_general.feature.journal.domain.DateAnchor
@@ -9,6 +10,7 @@ import com.adll.de_general.feature.journal.domain.JournalMood
 import com.adll.de_general.feature.journal.domain.POLISH_INSTRUCTION
 import com.adll.de_general.feature.journal.domain.TITLE_INSTRUCTION
 import com.adll.de_general.feature.journal.domain.decodeTags
+import com.adll.de_general.feature.journal.domain.formatTime
 import com.adll.de_general.feature.journal.domain.localDateAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -235,6 +237,26 @@ class CreateJournalViewModelTest {
         assertEquals(1, engine.loads)
         // Never. A composer that unloaded would rip the weights out from under the Chat screen.
         assertEquals(0, engine.unloads)
+    }
+
+    /**
+     * Refused, not truncated: an accepted refine replaces the body, so a cut-down prompt would offer
+     * to swap a long entry for its first part. And refused before loading, so nobody waits through
+     * 770 MB of disk reads to be told no.
+     */
+    @Test
+    fun anEntryTooLongForTheModelIsRefusedWithoutLoadingIt() = runTest(dispatcher) {
+        val (viewModel, _, engine) = fixture()
+        val body = "word ".repeat(PROMPT_CHAR_BUDGET / 5 + 1).trim()
+        viewModel.onBodyChange(body)
+
+        viewModel.refine()
+        advanceUntilIdle()
+
+        assertEquals(PolishState.Failed(TOO_LONG_TO_REFINE), viewModel.uiState.value.polish)
+        assertEquals(0, engine.loads)
+        assertTrue(engine.prompts.isEmpty())
+        assertEquals(body, viewModel.uiState.value.body)
     }
 
     /**
@@ -477,6 +499,125 @@ class CreateJournalViewModelTest {
 
         viewModel.onMoodChange(JournalMood.Calm)
         assertNull(viewModel.uiState.value.mood)
+    }
+
+    // Editing — the same composer, opened on a saved entry.
+
+    /** Writes one entry straight into [dao], this morning at 08:45, and returns its id. */
+    private suspend fun savedEntry(dao: FakeJournalDao): Long =
+        JournalRepository(dao) { now }.write(
+            rawText = "walked home",
+            title = "Evening",
+            mood = JournalMood.Calm,
+            tags = listOf("walking"),
+            timestamp = now - 12 * 3_600_000L,
+        )
+
+    @Test
+    fun editingFillsTheFieldsFromTheSavedEntry() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+        val id = savedEntry(dao)
+
+        viewModel.startComposing("edit-1", entryId = id)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("Evening", state.title)
+        assertEquals("walked home", state.body)
+        assertEquals(JournalMood.Calm, state.mood)
+        assertEquals(listOf("walking"), state.tags)
+        assertEquals(DateAnchor.Today, state.anchor)
+        assertEquals("Edit entry", state.heading)
+        assertFalse(state.loadingEntry)
+    }
+
+    /** Opening an entry and backing out untouched is not a draft, and must not ask "Discard?". */
+    @Test
+    fun closingAnUntouchedEditDoesNotAsk() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+        viewModel.startComposing("edit-1", entryId = savedEntry(dao))
+        advanceUntilIdle()
+
+        viewModel.close()
+
+        assertFalse(viewModel.uiState.value.confirmingDiscard)
+        assertTrue(viewModel.uiState.value.finished)
+    }
+
+    @Test
+    fun closingAChangedEditAsksFirst() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+        viewModel.startComposing("edit-1", entryId = savedEntry(dao))
+        advanceUntilIdle()
+
+        viewModel.onBodyChange("walked home slowly")
+        viewModel.close()
+
+        assertTrue(viewModel.uiState.value.confirmingDiscard)
+        assertFalse(viewModel.uiState.value.finished)
+    }
+
+    /** One row, rewritten — not a second entry — and still filed at the moment it was written. */
+    @Test
+    fun savingAnEditRewritesTheSameRowAndKeepsItsTime() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+        val id = savedEntry(dao)
+        val written = dao.getById(id)!!.timestamp
+        viewModel.startComposing("edit-1", entryId = id)
+        advanceUntilIdle()
+
+        viewModel.onBodyChange("walked home slowly")
+        viewModel.save()
+        advanceUntilIdle()
+
+        val row = dao.rows.value.single()
+        assertEquals(id, row.id)
+        assertEquals("walked home slowly", row.rawText)
+        assertEquals(written, row.timestamp)
+        assertTrue(viewModel.uiState.value.finished)
+    }
+
+    @Test
+    fun movingAnEditedEntryToYesterdayKeepsItsTimeOfDay() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+        val id = savedEntry(dao)
+        viewModel.startComposing("edit-1", entryId = id)
+        advanceUntilIdle()
+
+        viewModel.onAnchorChange(DateAnchor.Yesterday)
+        viewModel.save()
+        advanceUntilIdle()
+
+        val moved = dao.getById(id)!!.timestamp
+        assertEquals(LocalDate(2026, 10, 21), localDateAt(moved, newYork))
+        assertEquals("08:45 AM", formatTime(moved, newYork))
+    }
+
+    /** Deleted between the tap and the read: the composer closes rather than opening blank. */
+    @Test
+    fun editingAnEntryThatIsGoneClosesCleanly() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+
+        viewModel.startComposing("edit-1", entryId = 999L)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.finished)
+        assertFalse(state.loadingEntry)
+        assertNull(state.editing)
+        assertTrue(dao.rows.value.isEmpty())
+    }
+
+    /** Until the entry has been read, Save would write blank fields — so there is no Save. */
+    @Test
+    fun anEditCannotBeSavedBeforeTheEntryHasLoaded() = runTest(dispatcher) {
+        val (viewModel, dao, _) = fixture()
+
+        viewModel.startComposing("edit-1", entryId = savedEntry(dao))
+        viewModel.onBodyChange("typed too early")
+
+        assertTrue(viewModel.uiState.value.loadingEntry)
+        assertFalse(viewModel.uiState.value.canSave)
     }
 }
 

@@ -6,6 +6,7 @@ import com.adll.de_general.feature.chat.domain.ChatRole
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ChatUiStateTest {
@@ -112,5 +113,19 @@ class ChatUiStateTest {
         val state = ChatUiState(loading = false, messages = emptyList(), streamingReply = "It ta")
 
         assertFalse(state.isEmpty)
+    }
+
+    @Test
+    fun aConversationTheModelCanStillSeeWholeSaysNothing() {
+        assertNull(ChatUiState(olderTurnsHidden = false).olderTurnsNote)
+    }
+
+    /** Words only — the budget is an estimate, so no count of turns or tokens goes on screen. */
+    @Test
+    fun hiddenTurnsAreSaidPlainlyWithoutANumber() {
+        val note = ChatUiState(olderTurnsHidden = true).olderTurnsNote
+
+        assertEquals(OLDER_TURNS_HIDDEN_NOTE, note)
+        assertFalse(note.orEmpty().any { it.isDigit() })
     }
 }
